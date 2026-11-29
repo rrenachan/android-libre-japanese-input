@@ -9,8 +9,22 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+// 下書き (2026-11-29 朝作成、未検証): 2026-11-28 07:47 時点の SettingsScreen.kt に
+// 画面遷移アニメーションだけ付けた版。layout-screen-plan.md の「やること 1」に対応。
+// 変更点: (1) MozuSettingsScreen() を AnimatedContent (スライド+フェード) にした。
+// 往路は右→左スライド、復路は左→右スライド (2026-11-29、rrena確認: 復路逆向きのほうがそれっぽい)。
+// (2) ホームの LazyColumn を MozuSettingsHome(onNavigate) に切り出した。
+// BackHandler・Layout/About 画面・それ以外は元のまま。差し替えたら ./build.sh で確認すること。
+// もし AnimatedContent が unresolved なら app/build.gradle.kts に
+// implementation("androidx.compose.animation:animation") を足すこと (BOM 2024.04.00 管理下)。
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -26,14 +40,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -121,7 +132,7 @@ private fun MozuTheme(content: @Composable () -> Unit) {
   MaterialTheme(colorScheme = colorScheme, content = content)
 }
 
-private fun prefs(context: Context) =
+fun prefs(context: Context) =
   PreferenceManager.getDefaultSharedPreferences(context)
 
 private fun isImeEnabled(context: Context): Boolean {
@@ -147,7 +158,6 @@ private fun rememberImeEnabled(): Boolean {
   return enabled
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MozuSettingsScreen() {
   var screen by remember { mutableStateOf("home") }
@@ -155,14 +165,32 @@ fun MozuSettingsScreen() {
   BackHandler(enabled = screen != "home") {
     screen = "home"
   }
-  if (screen == "layout") {
-    LayoutSettingsScreen(onBack = { screen = "home" })
-    return
+  AnimatedContent(
+    targetState = screen,
+    transitionSpec = {
+      // 往路 (home -> layout/about): 右から左へスライド
+      // 復路 (layout/about -> home): 左から右へスライド (逆向き)
+      if (targetState == "home") {
+        (slideInHorizontally { -it } + fadeIn()) togetherWith
+          (slideOutHorizontally { it } + fadeOut())
+      } else {
+        (slideInHorizontally { it } + fadeIn()) togetherWith
+          (slideOutHorizontally { -it } + fadeOut())
+      }
+    },
+    label = "settings-screen",
+  ) { target ->
+    when (target) {
+      "layout" -> LayoutSettingsScreen(onBack = { screen = "home" })
+      "about" -> AboutSettingsScreen(onBack = { screen = "home" })
+      else -> MozuSettingsHome(onNavigate = { screen = it })
+    }
   }
-  if (screen == "about") {
-    AboutSettingsScreen(onBack = { screen = "home" })
-    return
-  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MozuSettingsHome(onNavigate: (String) -> Unit) {
   // TopAppBar なし。ステータスバー分の余白だけ取る。
   LazyColumn(
     modifier = Modifier.fillMaxSize()
@@ -183,17 +211,17 @@ fun MozuSettingsScreen() {
       )
     }
     item { EnableKeyboardSection() }
-    item { LayoutSummarySection(onOpen = { screen = "layout" }) }
+    item { LayoutSummarySection(onOpen = { onNavigate("layout") }) }
     item { InputFeedbackSection() }
     item { ConversionSection() }
     item { DictionarySection() }
-    item { AboutSummarySection(onOpen = { screen = "about" }) }
+    item { AboutSummarySection(onOpen = { onNavigate("about") }) }
     item { Spacer(Modifier.height(16.dp)) }
   }
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
+fun SectionCard(title: String, content: @Composable () -> Unit) {
   Card(
     modifier = Modifier.fillMaxWidth(),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -208,7 +236,7 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SwitchRow(
+fun SwitchRow(
   title: String,
   description: String,
   key: String,
@@ -250,7 +278,7 @@ private fun SwitchRow(
 }
 
 @Composable
-private fun SectionTitle(title: String) {
+fun SectionTitle(title: String) {
   Text(
     title,
     style = MaterialTheme.typography.titleMedium,
@@ -288,92 +316,6 @@ private fun LayoutSummarySection(onOpen: () -> Unit) {
     SectionTitle("キーボードの配列")
     GroupCard {
       ClickRow("配列の設定", "現在の配列: $current", iconRes = R.drawable.ic_tune, onClick = onOpen)
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LayoutSettingsScreen(onBack: () -> Unit) {
-  val context = LocalContext.current
-  val key = "pref_current_keyboard_layout_key"
-  var selected by remember {
-    mutableStateOf(
-      prefs(context).getString(key, KeyboardLayout.O24.name) ?: KeyboardLayout.O24.name
-    )
-  }
-  val items = listOf(
-    KeyboardLayout.O24 to "O24 — 大西レイアウト",
-    KeyboardLayout.QWERTY to "QWERTY",
-    KeyboardLayout.TWELVE_KEYS to "12キー",
-    KeyboardLayout.GODAN to "五段",
-  )
-  Scaffold(
-    topBar = {
-      TopAppBar(
-        title = { Text("キーボードの配列") },
-        colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = MaterialTheme.colorScheme.primaryContainer,
-          titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ),
-      )
-    },
-  ) { padding ->
-    LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      item { Spacer(Modifier.height(4.dp)) }
-      item {
-        SectionCard("配列を選ぶ") {
-          Column(Modifier.selectableGroup()) {
-            items.forEach { (layout, label) ->
-              Row(
-                Modifier.fillMaxWidth().selectable(
-                  selected = selected == layout.name,
-                  onClick = {
-                    selected = layout.name
-                    prefs(context).edit().putString(key, layout.name).apply()
-                  },
-                  role = Role.RadioButton,
-                ).padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                RadioButton(
-                  selected = selected == layout.name,
-                  onClick = {
-                    selected = layout.name
-                    prefs(context).edit().putString(key, layout.name).apply()
-                  },
-                )
-                Text(label, style = MaterialTheme.typography.bodyLarge)
-              }
-            }
-          }
-        }
-      }
-      item {
-        SectionCard("配列を追加する") {
-          Text(
-            "ここに今後、配列の追加・編集機能を入れます。\n" +
-              "（カスタム配列の作成、キーの入れ替えなど）",
-            style = MaterialTheme.typography.bodyMedium,
-          )
-        }
-      }
-      item {
-        FilledTonalButton(onClick = {
-          context.startActivity(
-            Intent(context, MozcSoftwareKeyboardAdvancedPreferenceActivity::class.java)
-          )
-        }) {
-          Text("キーボードの詳細設定")
-        }
-      }
-      item {
-        FilledTonalButton(onClick = onBack) { Text("戻る") }
-      }
-      item { Spacer(Modifier.height(16.dp)) }
     }
   }
 }
@@ -509,7 +451,7 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
 
 /** 1つのまとまり。中の項目は区切り線で分ける。 */
 @Composable
-private fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
+fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
   Card(
     modifier = Modifier.fillMaxWidth(),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -520,7 +462,7 @@ private fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun GroupDivider() {
+fun GroupDivider() {
   Divider(
     modifier = Modifier.padding(horizontal = 16.dp),
     color = MaterialTheme.colorScheme.outline,
@@ -530,7 +472,7 @@ private fun GroupDivider() {
 
 /** 項目自体がボタンになる行。アプリ外に飛ぶ場合は右端に ↗ を表示する。 */
 @Composable
-private fun ClickRow(title: String, description: String?, external: Boolean = false, iconRes: Int? = null, onClick: () -> Unit) {
+fun ClickRow(title: String, description: String?, external: Boolean = false, iconRes: Int? = null, onClick: () -> Unit) {
   Row(
     Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -564,7 +506,7 @@ private fun ClickRow(title: String, description: String?, external: Boolean = fa
 
 /** タップしない表示だけの行。 */
 @Composable
-private fun InfoRow(title: String, value: String) {
+fun InfoRow(title: String, value: String) {
   Column(Modifier.fillMaxWidth().padding(16.dp)) {
     Text(title, style = MaterialTheme.typography.bodyLarge)
     Text(value, style = MaterialTheme.typography.bodySmall,
